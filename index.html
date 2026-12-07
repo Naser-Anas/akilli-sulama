@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Akıllı Sulama Paneli</title>
+<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root{--bg:#f3f6f2;--kart:#fff;--yazi:#1d2a1f;--soluk:#6b7a6d;--yesil:#2f8f46;--yesil2:#e3f2e6;
+        --mavi:#2b6cb0;--kirmizi:#c53030;--turuncu:#dd6b20;--cizgi:#e2e8e0}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--yazi)}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+         padding:16px 20px;background:var(--kart);border-bottom:1px solid var(--cizgi)}
+  h1{font-size:20px;margin:0}
+  .rozet{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;border-radius:999px;background:#edf0ec;color:var(--soluk)}
+  .rozet::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+  .rozet.iyi{background:var(--yesil2);color:var(--yesil)} .rozet.kotu{background:#fde8e8;color:var(--kirmizi)}
+  main{max-width:1100px;margin:0 auto;padding:20px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+  .izgara{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+  .kart{background:var(--kart);border:1px solid var(--cizgi);border-radius:14px;padding:18px;min-width:0}
+  .kart h2{font-size:15px;margin:0 0 12px;color:var(--soluk);font-weight:600}
+  .buyuk{font-size:34px;font-weight:700} .birim{font-size:16px;color:var(--soluk);font-weight:500}
+  .cubuk{height:12px;background:#edf0ec;border-radius:6px;overflow:hidden;margin:10px 0 4px;position:relative}
+  .cubuk>div{height:100%;background:var(--mavi);transition:width .5s}
+  .esikCizgi{position:absolute;top:0;bottom:0;width:2px;background:var(--kirmizi)}
+  .satir{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;font-size:14px}
+  button{font:inherit;border:0;border-radius:10px;padding:9px 14px;cursor:pointer;background:var(--yesil);color:#fff;font-weight:600}
+  button.ikincil{background:#edf0ec;color:var(--yazi)} button.tehlike{background:var(--kirmizi)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  input,select{font:inherit;padding:8px 10px;border:1px solid var(--cizgi);border-radius:8px;width:100%}
+  input[type=range]{padding:0}
+  .pompa{font-weight:700} .pompa.acik{color:var(--mavi)}
+  .uyari{color:var(--turuncu);font-size:13px;margin-top:8px}
+  #olaylar{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto;font-size:14px}
+  #olaylar li{padding:8px 0;border-bottom:1px solid var(--cizgi)} #olaylar time{color:var(--soluk);margin-right:8px}
+  dialog{border:0;border-radius:14px;max-width:420px;width:92%} dialog label{display:block;font-size:13px;margin:10px 0 4px;color:var(--soluk)}
+  .modSec{display:flex;gap:6px} .modSec button{flex:1} .modSec button.secili{background:var(--yesil);color:#fff}
+  .modSec button:not(.secili){background:#edf0ec;color:var(--yazi)}
+</style>
+</head>
+<body>
+<header>
+  <h1>🌱 Akıllı Sulama Paneli</h1>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span id="brokerRozet" class="rozet">Broker: bağlı değil</span>
+    <span id="cihazRozet" class="rozet">Cihaz: bilinmiyor</span>
+    <button class="ikincil" onclick="ayarDialog.showModal()">Ayarlar</button>
+  </div>
+</header>
+
+<main>
+  <section class="izgara">
+    <div class="kart">
+      <h2>Çalışma modu</h2>
+      <div class="modSec">
+        <button id="modOto" onclick="komut({komut:'mod',deger:'otomatik'})">Otomatik</button>
+        <button id="modManuel" onclick="komut({komut:'mod',deger:'manuel'})">Manuel</button>
+      </div>
+      <div class="satir"><span>Wi-Fi sinyali</span><span id="rssi">–</span></div>
+    </div>
+  </section>
+
+  <section class="izgara" id="bitkiKartlari"></section>
+
+  <section class="kart">
+    <h2>Toprak nemi geçmişi (bu oturum)</h2>
+    <div style="position:relative;height:260px"><canvas id="grafik"></canvas></div>
+  </section>
+
+  <section class="kart">
+    <h2>Olaylar</h2>
+    <ul id="olaylar"><li>Henüz olay yok.</li></ul>
+  </section>
+</main>
+
+<dialog id="ayarDialog">
+  <form method="dialog" onsubmit="ayarKaydet()">
+    <h3 style="margin-top:0">EMQX Cloud bağlantısı</h3>
+    <label>Broker adresi</label><input id="aHost" value="e54fff19.aka.eu-central-1.emqxsl.com" required>
+    <label>WebSocket portu</label><input id="aPort" value="8084" required>
+    <label>Kullanıcı adı (panel için oluşturulan)</label><input id="aUser" required>
+    <label>Şifre</label><input id="aPass" type="password" required>
+    <label>Cihaz ID</label><input id="aCihaz" value="saksi01" required>
+    <p style="font-size:12px;color:var(--soluk)">Bilgiler yalnızca bu tarayıcıda (localStorage) saklanır, sayfanın koduna yazılmaz.</p>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="ikincil" onclick="ayarDialog.close()">Vazgeç</button>
+      <button type="submit">Kaydet ve bağlan</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+let istemci = null, ayar = JSON.parse(localStorage.getItem("sulamaAyar") || "null"), sonDurum = null;
+
+// ---------- Bitki kartlari ----------
+let kartSayisi = 0;
+function bitkiKartlariOlustur(adet) {
+  kartSayisi = adet;
+  grafik.setDatasetVisibility(1, adet > 1);   // Saksi 2 cizgisi yalnizca 2 saksida
+  $("bitkiKartlari").innerHTML = Array.from({ length: adet }, (_, i) => i + 1).map(n => `
+    <div class="kart">
+      <h2>Saksı ${n}</h2>
+      <div class="buyuk"><span id="nem${n}">–</span><span class="birim"> % toprak nemi</span></div>
+      <div class="cubuk"><div id="cubuk${n}" style="width:0"></div><span class="esikCizgi" id="esikCizgi${n}"></span></div>
+      <div class="satir"><span>Ham değer: <b id="ham${n}">–</b></span><span>Pompa: <span class="pompa" id="pompa${n}">–</span></span></div>
+      <div class="satir"><span>Sulama eşiği: <b id="esikYazi${n}">–</b> %</span></div>
+      <input type="range" min="5" max="90" id="esik${n}" onchange="komut({komut:'esik',bitki:${n},deger:+this.value})"
+             oninput="$('esikYazi${n}').textContent=this.value">
+      <div class="satir">
+        <select id="sure${n}" style="width:auto"><option>3</option><option selected>5</option><option>10</option><option>15</option></select>
+        <span style="flex:1;font-size:13px;color:var(--soluk)">saniye</span>
+        <button onclick="komut({komut:'sula',bitki:${n},sure:+$('sure${n}').value})">Sula</button>
+        <button class="tehlike" onclick="komut({komut:'durdur',bitki:${n}})">Durdur</button>
+      </div>
+      <div class="uyari" id="uyari${n}"></div>
+    </div>`).join("");
+}
+
+// ---------- Grafik ----------
+const grafik = new Chart($("grafik"), {
+  type: "line",
+  data: { labels: [], datasets: [
+    { label: "Saksı 1 (%)", data: [], borderColor: "#2b6cb0", tension: .3, pointRadius: 0 },
+    { label: "Saksı 2 (%)", data: [], borderColor: "#2f8f46", tension: .3, pointRadius: 0 },
+  ]},
+  options: { animation: false, maintainAspectRatio: false, scales: { y: { suggestedMin: 0, suggestedMax: 100 } }, plugins: { legend: { position: "bottom", labels: { filter: it => !it.hidden } } } }
+});
+function grafigeEkle(d) {
+  const g = grafik.data;
+  g.labels.push(new Date().toLocaleTimeString("tr-TR"));
+  g.datasets[0].data.push(d.bitkiler?.[0]?.nem ?? null);
+  g.datasets[1].data.push(d.bitkiler?.[1]?.nem ?? null);
+  if (g.labels.length > 120) { g.labels.shift(); g.datasets.forEach(s => s.data.shift()); }
+  grafik.update();
+}
+
+// ---------- Ekrani guncelle ----------
+function durumGoster(d) {
+  sonDurum = d;
+  const adet = (d.bitkiler || []).length;
+  if (adet && adet !== kartSayisi) {   // cihaz kac saksi bildiriyorsa o kadar kart
+    bitkiKartlariOlustur(adet);
+  }
+  $("rssi").textContent = d.rssi ? d.rssi + " dBm" : "–";
+  $("modOto").classList.toggle("secili", d.mod === "otomatik");
+  $("modManuel").classList.toggle("secili", d.mod === "manuel");
+  (d.bitkiler || []).forEach(b => {
+    const n = b.no;
+    $("nem" + n).textContent = b.nem;
+    $("cubuk" + n).style.width = b.nem + "%";
+    $("esikCizgi" + n).style.left = b.esik + "%";
+    $("ham" + n).textContent = b.ham;
+    $("pompa" + n).textContent = b.pompa ? "ÇALIŞIYOR" : "kapalı";
+    $("pompa" + n).classList.toggle("acik", b.pompa);
+    if (document.activeElement !== $("esik" + n)) { $("esik" + n).value = b.esik; $("esikYazi" + n).textContent = b.esik; }
+    $("uyari" + n).textContent = b.depoKilidi ? "⚠ Su deposu boş olabilir; otomatik sulama durduruldu. Depoyu doldurup elle sulayın."
+                              : (b.nem < b.esik ? "Toprak kuru (eşiğin altında)." : "");
+  });
+  grafigeEkle(d);
+}
+
+function olayEkle(o) {
+  const li = document.createElement("li");
+  li.innerHTML = `<time>${new Date().toLocaleTimeString("tr-TR")}</time>`;
+  li.append(o.mesaj || JSON.stringify(o));
+  const liste = $("olaylar");
+  if (liste.firstElementChild?.textContent === "Henüz olay yok.") liste.innerHTML = "";
+  liste.prepend(li);
+}
+
+function rozet(el, metin, sinif) { el.textContent = metin; el.className = "rozet " + (sinif || ""); }
+
+// ---------- MQTT ----------
+function baglan() {
+  if (!ayar) { ayarDialog.showModal(); return; }
+  if (istemci) istemci.end(true);
+  const kok = `sulama/${ayar.cihaz}`;
+  rozet($("brokerRozet"), "Broker: bağlanıyor…");
+  istemci = mqtt.connect(`wss://${ayar.host}:${ayar.port}/mqtt`, {
+    username: ayar.user, password: ayar.pass,
+    clientId: "panel-" + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 4000, connectTimeout: 10000,
+  });
+  istemci.on("connect", () => {
+    rozet($("brokerRozet"), "Broker: bağlı", "iyi");
+    istemci.subscribe([`${kok}/durum`, `${kok}/baglanti`, `${kok}/olay`], { qos: 1 });
+  });
+  istemci.on("reconnect", () => rozet($("brokerRozet"), "Broker: yeniden bağlanıyor…"));
+  istemci.on("error", e => rozet($("brokerRozet"), "Broker hatası: " + e.message, "kotu"));
+  istemci.on("close", () => rozet($("brokerRozet"), "Broker: bağlı değil", "kotu"));
+  istemci.on("message", (konu, veri) => {
+    const metin = veri.toString();
+    if (konu.endsWith("/baglanti")) {
+      rozet($("cihazRozet"), metin === "online" ? "Cihaz: çevrim içi" : "Cihaz: çevrim dışı", metin === "online" ? "iyi" : "kotu");
+    } else {
+      try {
+        const d = JSON.parse(metin);
+        konu.endsWith("/durum") ? durumGoster(d) : olayEkle(d);
+      } catch { console.warn("JSON değil:", metin); }
+    }
+  });
+}
+
+function komut(nesne) {
+  if (!istemci?.connected) { alert("Önce broker'a bağlanın."); return; }
+  istemci.publish(`sulama/${ayar.cihaz}/komut`, JSON.stringify(nesne), { qos: 1 });
+}
+
+function ayarKaydet() {
+  ayar = { host: $("aHost").value.trim(), port: $("aPort").value.trim(), user: $("aUser").value.trim(),
+           pass: $("aPass").value, cihaz: $("aCihaz").value.trim() };
+  localStorage.setItem("sulamaAyar", JSON.stringify(ayar));
+  baglan();
+}
+
+bitkiKartlariOlustur(1);
+if (ayar) { ["Host","Port","User","Pass","Cihaz"].forEach(k => $("a"+k).value = ayar[k.toLowerCase()]); }
+baglan();
+</script>
+</body>
+</html>
